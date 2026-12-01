@@ -19,7 +19,7 @@ st.title("My AI Chatbot")
 USER_AVATAR = "🧑‍💻"
 AI_AVATAR = "🤖"
 DOCS_FOLDER = "docs"
-MODELS = ["gemini-3.8-flash", "gemini-3.8-flash-lite"]
+MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]
 
 WELCOME_MESSAGE = (
     "Selamat datang! • Welcome! • 欢迎! • வணக்கம்! 👋\n\n"
