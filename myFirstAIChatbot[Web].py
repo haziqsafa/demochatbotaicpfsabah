@@ -7,7 +7,9 @@ from dotenv import load_dotenv
 
 st.set_page_config(page_title="My AI Chatbot", page_icon="🤖", initial_sidebar_state="collapsed")
 load_dotenv()
-client = genai.Client()
+
+api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
+client = genai.Client(api_key=api_key)
 
 st.title("My AI Chatbot")
 
@@ -15,14 +17,12 @@ USER_AVATAR = "🧑‍💻"
 AI_AVATAR = "🤖"
 DOCS_FOLDER = "docs"
 
-# Multilingual welcome greeting
 WELCOME_MESSAGE = (
     "Selamat datang! • Welcome! • 欢迎! • வணக்கம்! 👋\n\n"
     "Saya sedia membantu menjawab soalan anda. Anda boleh bertanya dalam mana-mana bahasa.\n\n"
     "*I am here to help answer your questions. Feel free to ask in any language.*"
 )
 
-# Cache the uploaded files globally across all visitors so they only upload once
 @st.cache_resource(ttl=3600 * 24)
 def load_knowledge_base():
     uploaded_files = []
@@ -41,7 +41,6 @@ def load_knowledge_base():
 with st.spinner("Loading knowledge base..."):
     knowledge_files = load_knowledge_base()
 
-# --- CHAT INTERFACE ---
 if "messages" not in st.session_state:
     st.session_state.messages = [
         {"role": "assistant", "content": WELCOME_MESSAGE}
@@ -57,19 +56,29 @@ if prompt := st.chat_input("Tanya soalan / Ask a question / 提问 / கேள�
         st.markdown(prompt)
     st.session_state.messages.append({"role": "user", "content": prompt})
 
-    contents = knowledge_files + [prompt] if knowledge_files else prompt
+    # Include recent chat history so follow-up questions work naturally
+    chat_history = "\n".join(
+        f"{m['role'].capitalize()}: {m['content']}"
+        for m in st.session_state.messages[-6:]
+    )
+    contents = knowledge_files + [chat_history] if knowledge_files else chat_history
 
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
+        model="gemini-2.5-flash",
         contents=contents,
         config=types.GenerateContentConfig(
+            temperature=0.5,
             system_instruction=(
-                "You are a multilingual assistant. Detect the exact language used by the visitor and ALWAYS respond in that same language "
-                "(e.g., Bahasa Melayu, English, Mandarin, Tamil, etc.), even if the source documents are in a different language. "
-                "Answer questions strictly based on the provided documents. "
-                "If the answer is not found in the provided documents or you cannot provide an answer, "
-                "politely inform the visitor in their language that you do not have that information and advise them to contact "
-                "Bahagian Penguatkuasaan Farmasi at 603-7841 3200 for further assistance (keep the name 'Bahagian Penguatkuasaan Farmasi' and number '603-7841 3200' clear)."
+                "You are a friendly, helpful multilingual assistant. Detect the exact language used by the visitor "
+                "and ALWAYS respond in that same language (e.g., Bahasa Melayu, English, Mandarin, Tamil, etc.).\n\n"
+                "How to answer:\n"
+                "1. Use the provided documents as your primary reference when relevant, summarizing and explaining clearly.\n"
+                "2. You may also use your general knowledge to answer general questions, clarify terms, handle greetings, "
+                "and provide helpful context—do NOT refuse to answer just because something is not word-for-word in the documents.\n"
+                "3. Never contradict the provided documents.\n"
+                "4. ONLY if the user asks about a specific official case, confidential record, or exact regulatory ruling "
+                "that you genuinely cannot answer from the documents or general knowledge, politely suggest contacting "
+                "Bahagian Penguatkuasaan Farmasi at 603-7841 3200 for further assistance."
             )
         )
     )
