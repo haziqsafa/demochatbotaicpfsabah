@@ -1,10 +1,11 @@
 import os
 import glob
+import time
 import streamlit as st
 from pypdf import PdfReader
 from google import genai
 from google.genai import types
-from google.genai.errors import ClientError
+from google.genai.errors import APIError
 from dotenv import load_dotenv
 
 st.set_page_config(page_title="My AI Chatbot", page_icon="🤖", initial_sidebar_state="collapsed")
@@ -18,6 +19,7 @@ st.title("My AI Chatbot")
 USER_AVATAR = "🧑‍💻"
 AI_AVATAR = "🤖"
 DOCS_FOLDER = "docs"
+MODELS = ["gemini-3.8-flash", "gemini-3.8-flash-lite"]
 
 WELCOME_MESSAGE = (
     "Selamat datang! • Welcome! • 欢迎! • வணக்கம்! 👋\n\n"
@@ -56,6 +58,19 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"], avatar=avatar):
         st.markdown(message["content"])
 
+SYSTEM_INSTRUCTION = (
+    "You are a friendly, helpful multilingual assistant. Detect the exact language used by the visitor "
+    "and ALWAYS respond in that same language (e.g., Bahasa Melayu, English, Mandarin, Tamil, etc.).\n\n"
+    "How to answer:\n"
+    "1. Use the Reference Documents as your primary reference when relevant, summarizing and explaining clearly.\n"
+    "2. You may also use your general knowledge to answer general questions, clarify terms, handle greetings, "
+    "and provide helpful context—do NOT refuse to answer just because something is not word-for-word in the documents.\n"
+    "3. Never contradict the Reference Documents.\n"
+    "4. ONLY if the user asks about a specific official case, confidential record, or exact regulatory ruling "
+    "that you genuinely cannot answer from the documents or general knowledge, politely suggest contacting "
+    "Bahagian Penguatkuasaan Farmasi at 603-7841 3200 for further assistance."
+)
+
 if prompt := st.chat_input("Tanya soalan / Ask a question / 提问 / கேள்வி கேளுங்கள்..."):
     with st.chat_message("user", avatar=USER_AVATAR):
         st.markdown(prompt)
@@ -71,29 +86,32 @@ if prompt := st.chat_input("Tanya soalan / Ask a question / 提问 / கேள�
         if knowledge_text else chat_history
     )
 
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.8-flash",
-            contents=full_prompt,
-            config=types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-                system_instruction=(
-                    "You are a friendly, helpful multilingual assistant. Detect the exact language used by the visitor "
-                    "and ALWAYS respond in that same language (e.g., Bahasa Melayu, English, Mandarin, Tamil, etc.).\n\n"
-                    "How to answer:\n"
-                    "1. Use the Reference Documents as your primary reference when relevant, summarizing and explaining clearly.\n"
-                    "2. You may also use your general knowledge to answer general questions, clarify terms, handle greetings, "
-                    "and provide helpful context—do NOT refuse to answer just because something is not word-for-word in the documents.\n"
-                    "3. Never contradict the Reference Documents.\n"
-                    "4. ONLY if the user asks about a specific official case, confidential record, or exact regulatory ruling "
-                    "that you genuinely cannot answer from the documents or general knowledge, politely suggest contacting "
-                    "Bahagian Penguatkuasaan Farmasi at 603-7841 3200 for further assistance."
-                )
+    reply = None
+    for model_name in MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=full_prompt,
+                config=types.GenerateContentConfig(
+                    thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+                    system_instruction=SYSTEM_INSTRUCTION,
+                ),
             )
+            reply = response.text
+            break
+        except APIError as e:
+            if e.code in (429, 503):
+                time.sleep(1)
+                continue
+            reply = f"⚠️ API Error ({e.code}): {e.message}"
+            break
+
+    if reply is None:
+        reply = (
+            "Maaf, pelayan sedang sibuk buat masa ini. Sila cuba sebentar lagi atau hubungi "
+            "Bahagian Penguatkuasaan Farmasi di talian 603-7841 3200.\n\n"
+            "*Sorry, the server is currently busy. Please try again shortly.*"
         )
-        reply = response.text
-    except ClientError as e:
-        reply = f"⚠️ API Error ({e.code}): {e.message}"
 
     with st.chat_message("assistant", avatar=AI_AVATAR):
         st.markdown(reply)
