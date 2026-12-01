@@ -1,40 +1,79 @@
+import os
+import glob
 import streamlit as st
 from google import genai
+from google.genai import types
 from dotenv import load_dotenv
 
-# 1. Change the browser tab icon and title (must be the first Streamlit command)
-st.set_page_config(page_title="My AI Chatbot", page_icon="🤖")
-
+st.set_page_config(page_title="My AI Chatbot", page_icon="🤖", initial_sidebar_state="collapsed")
 load_dotenv()
 client = genai.Client()
 
-st.title("My First AI Chatbot")
+st.title("My AI Chatbot")
 
-# Define your custom avatars (can be an emoji or a local file path like "avatar.png")
 USER_AVATAR = "🧑‍💻"
 AI_AVATAR = "🤖"
+DOCS_FOLDER = "docs"
 
+# Multilingual welcome greeting
+WELCOME_MESSAGE = (
+    "Selamat datang! • Welcome! • 欢迎! • வணக்கம்! 👋\n\n"
+    "Saya sedia membantu menjawab soalan anda. Anda boleh bertanya dalam mana-mana bahasa.\n\n"
+    "*I am here to help answer your questions. Feel free to ask in any language.*"
+)
+
+# Cache the uploaded files globally across all visitors so they only upload once
+@st.cache_resource(ttl=3600 * 24)
+def load_knowledge_base():
+    uploaded_files = []
+    if not os.path.exists(DOCS_FOLDER):
+        os.makedirs(DOCS_FOLDER)
+        return uploaded_files
+
+    file_paths = glob.glob(os.path.join(DOCS_FOLDER, "*.pdf")) + \
+                 glob.glob(os.path.join(DOCS_FOLDER, "*.txt"))
+
+    for path in file_paths:
+        gemini_file = client.files.upload(file=path)
+        uploaded_files.append(gemini_file)
+    return uploaded_files
+
+with st.spinner("Loading knowledge base..."):
+    knowledge_files = load_knowledge_base()
+
+# --- CHAT INTERFACE ---
 if "messages" not in st.session_state:
-    st.session_state.messages = []
+    st.session_state.messages = [
+        {"role": "assistant", "content": WELCOME_MESSAGE}
+    ]
 
-# 2. Apply custom avatars when displaying message history
 for message in st.session_state.messages:
     avatar = USER_AVATAR if message["role"] == "user" else AI_AVATAR
     with st.chat_message(message["role"], avatar=avatar):
         st.markdown(message["content"])
 
-if prompt := st.chat_input("Anda: "):
-    # 3. Apply custom avatar to the new user message
+if prompt := st.chat_input("Tanya soalan / Ask a question / 提问 / கேள்வி கேளுங்கள்..."):
     with st.chat_message("user", avatar=USER_AVATAR):
         st.markdown(prompt)
     st.session_state.messages.append({"role": "user", "content": prompt})
 
+    contents = knowledge_files + [prompt] if knowledge_files else prompt
+
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
-        contents=prompt
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "You are a multilingual assistant. Detect the exact language used by the visitor and ALWAYS respond in that same language "
+                "(e.g., Bahasa Melayu, English, Mandarin, Tamil, etc.), even if the source documents are in a different language. "
+                "Answer questions strictly based on the provided documents. "
+                "If the answer is not found in the provided documents or you cannot provide an answer, "
+                "politely inform the visitor in their language that you do not have that information and advise them to contact "
+                "Bahagian Penguatkuasaan Farmasi at 603-7841 3200 for further assistance (keep the name 'Bahagian Penguatkuasaan Farmasi' and number '603-7841 3200' clear)."
+            )
+        )
     )
 
-    # 4. Apply custom avatar to the new AI response
     with st.chat_message("assistant", avatar=AI_AVATAR):
         st.markdown(response.text)
     st.session_state.messages.append({"role": "assistant", "content": response.text})
