@@ -1,3 +1,14 @@
+import os
+import glob
+import time
+import numpy as np
+import streamlit as st
+from pypdf import PdfReader
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError
+from dotenv import load_dotenv
+
 EMBED_MODELS = ["gemini-embedding-001", "text-embedding-004"]
 
 @st.cache_resource(ttl=3600 * 24, show_spinner=False)
