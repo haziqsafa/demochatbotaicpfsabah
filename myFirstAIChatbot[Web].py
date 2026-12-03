@@ -1,6 +1,7 @@
 import os
 import glob
 import time
+import numpy as np
 import streamlit as st
 from pypdf import PdfReader
 from google import genai
@@ -24,8 +25,8 @@ st.caption("Ministry of Health Malaysia (KKM)")
 USER_AVATAR = "🧑‍💻"
 AI_AVATAR = "💊"
 DOCS_FOLDER = "docs"
-# Hydrogen first for best multilingual & regulatory accuracy, followed by Flash fallbacks
-MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+EMBED_MODEL = "gemini-embedding-001"
+MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
 
 WELCOME_MESSAGE = (
     "Selamat datang! • Welcome! • 欢迎! • வணக்கம்! • أهلاً بك! • ようこそ! • 환영합니다! 👋\n\n"
@@ -35,26 +36,72 @@ WELCOME_MESSAGE = (
     "product verification (MAL/FarmaTag), cosmetic notifications, and personal medication import allowances. Feel free to ask in any language.*"
 )
 
-@st.cache_resource(ttl=3600 * 24)
-def load_knowledge_base():
+def chunk_text(text, chunk_size=1000, overlap=150):
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = start + chunk_size
+        chunks.append(text[start:end].strip())
+        start += chunk_size - overlap
+    return [c for c in chunks if c]
+
+@st.cache_resource(ttl=3600 * 24, show_spinner=False)
+def build_rag_index():
     if not os.path.exists(DOCS_FOLDER):
         os.makedirs(DOCS_FOLDER)
-        return ""
+        return [], None
 
-    texts = []
+    all_chunks = []
     for path in glob.glob(os.path.join(DOCS_FOLDER, "*.pdf")):
         reader = PdfReader(path)
         pdf_text = "\n".join(page.extract_text() or "" for page in reader.pages)
-        texts.append(f"--- Document: {os.path.basename(path)} ---\n{pdf_text}")
+        for c in chunk_text(pdf_text):
+            all_chunks.append(f"[{os.path.basename(path)}]\n{c}")
 
     for path in glob.glob(os.path.join(DOCS_FOLDER, "*.txt")):
         with open(path, "r", encoding="utf-8") as f:
-            texts.append(f"--- Document: {os.path.basename(path)} ---\n{f.read()}")
+            for c in chunk_text(f.read()):
+                all_chunks.append(f"[{os.path.basename(path)}]\n{c}")
 
-    return "\n\n".join(texts)
+    if not all_chunks:
+        return [], None
 
-with st.spinner("Loading knowledge base..."):
-    knowledge_text = load_knowledge_base()
+    # Embed secara berkelompok (batch) supaya jimat kuota API percuma
+    embeddings = []
+    batch_size = 50
+    for i in range(0, len(all_chunks), batch_size):
+        batch = all_chunks[i:i + batch_size]
+        res = client.models.embed_content(
+            model=EMBED_MODEL,
+            contents=batch,
+        )
+        embeddings.extend([e.values for e in res.embeddings])
+
+    matrix = np.array(embeddings, dtype=np.float32)
+    # Normalise vektor untuk carian cosine similarity yang pantas
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms[norms == 0] = 1
+    normalized_matrix = matrix / norms
+    return all_chunks, normalized_matrix
+
+def retrieve_relevant_context(query, chunks, normalized_matrix, top_k=4):
+    if not chunks or normalized_matrix is None:
+        return ""
+    res = client.models.embed_content(
+        model=EMBED_MODEL,
+        contents=query,
+    )
+    q_vec = np.array(res.embeddings[0].values, dtype=np.float32)
+    q_norm = np.linalg.norm(q_vec)
+    if q_norm > 0:
+        q_vec = q_vec / q_norm
+
+    scores = np.dot(normalized_matrix, q_vec)
+    top_indices = np.argsort(scores)[::-1][:top_k]
+    return "\n\n---\n\n".join(chunks[idx] for idx in top_indices)
+
+with st.spinner("Menyediakan pangkalan pengetahuan / Preparing knowledge base..."):
+    doc_chunks, doc_matrix = build_rag_index()
 
 if "messages" not in st.session_state:
     st.session_state.messages = [
@@ -66,7 +113,7 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"], avatar=avatar):
         st.markdown(message["content"])
 
-BASE_SYSTEM_INSTRUCTION = (
+SYSTEM_INSTRUCTION = (
     "You are the Pharmacy Enforcement Division AI Assistant, an official virtual assistant designed to guide "
     "pharmaceutical industry stakeholders, healthcare professionals, residents, and international visitors on "
     "regulatory standards governed by the Pharmacy Enforcement Division, Ministry of Health Malaysia (KKM).\n\n"
@@ -101,50 +148,50 @@ BASE_SYSTEM_INSTRUCTION = (
     "Bahagian Penguatkuasaan Farmasi (KKM) at 603-7841 3200 for further assistance."
 )
 
-# Attach reference docs inside system_instruction so chat turns stay clean
-FULL_SYSTEM_INSTRUCTION = (
-    f"{BASE_SYSTEM_INSTRUCTION}\n\n# Reference Documents\n{knowledge_text}"
-    if knowledge_text else BASE_SYSTEM_INSTRUCTION
-)
-
 if prompt := st.chat_input("Tanya soalan / Ask a question / 提问 / கேள்வி கேளுங்கள் / اسأل سؤالاً / 質問する / 질문하기..."):
     with st.chat_message("user", avatar=USER_AVATAR):
         st.markdown(prompt)
     st.session_state.messages.append({"role": "user", "content": prompt})
 
-    # Format recent messages into structured Content objects (skip initial welcome message)
-    recent_history = []
-    for m in st.session_state.messages[1:][-6:]:
-        role = "model" if m["role"] == "assistant" else "user"
-        recent_history.append(
-            types.Content(role=role, parts=[types.Part.from_text(text=m["content"])])
-        )
+    # Cari 4 perenggan paling relevan sahaja menggunakan RAG
+    relevant_context = retrieve_relevant_context(prompt, doc_chunks, doc_matrix, top_k=4)
+
+    chat_history = "\n".join(
+        f"{m['role'].capitalize()}: {m['content']}"
+        for m in st.session_state.messages[1:][-4:]
+    )
+
+    full_prompt = (
+        f"Relevant Reference Excerpts:\n{relevant_context}\n\nRecent Conversation:\n{chat_history}"
+        if relevant_context else f"Recent Conversation:\n{chat_history}"
+    )
 
     reply = None
     with st.chat_message("assistant", avatar=AI_AVATAR):
         for model_name in MODELS:
             try:
-                # Only apply thinking_config to models that support it
-                config_kwargs = {"system_instruction": FULL_SYSTEM_INSTRUCTION}
+                config = types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    temperature=0.3,
+                )
                 if "lite" not in model_name:
-                    config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+                    config.thinking_config = types.ThinkingConfig(thinking_level="MINIMAL")
 
                 response_stream = client.models.generate_content_stream(
                     model=model_name,
-                    contents=recent_history,
-                    config=types.GenerateContentConfig(**config_kwargs),
+                    contents=full_prompt,
+                    config=config,
                 )
 
-                def stream_generator():
+                def stream_text():
                     for chunk in response_stream:
                         if chunk.text:
                             yield chunk.text
 
-                reply = st.write_stream(stream_generator())
+                reply = st.write_stream(stream_text())
                 break
             except APIError as e:
                 if e.code in (429, 503):
-                    time.sleep(1)
                     continue
                 reply = f"⚠️ API Error ({e.code}): {e.message}"
                 st.error(reply)
